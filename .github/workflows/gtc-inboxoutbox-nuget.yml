@@ -1,20 +1,24 @@
 name: NuGet CI/CD
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   pull_request:
     branches: [main]
     paths:
-      - '.github/**'
+      - '.github/workflows/gtc-inboxoutbox-nuget.yml'
+      - '.github/scripts/ci/**'
       - 'src/**'
       - 'global.json'
-      - '*.md'
   push:
     branches: [main]
     paths:
-      - '.github/**'
+      - '.github/workflows/gtc-inboxoutbox-nuget.yml'
+      - '.github/scripts/ci/**'
       - 'src/**'
       - 'global.json'
-      - '*.md'
   workflow_dispatch:
     inputs:
       runcd:
@@ -46,14 +50,23 @@ jobs:
     environment: development
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Install .NET SDKs
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             8.x
             10.x
             11.x
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json', '**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
       - name: Get semantic version
         id: get_version
         shell: pwsh
@@ -71,13 +84,38 @@ jobs:
           languages: csharp
       - name: Restore
         run: dotnet restore "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" --locked-mode
+      - name: Audit NuGet dependencies
+        shell: pwsh
+        run: |
+          $auditOutput = & dotnet list "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" package --vulnerable --include-transitive --format json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "NuGet vulnerability audit failed." }
+          $audit = $auditOutput | ConvertFrom-Json
+          $findings = @()
+          foreach ($project in @($audit.projects)) {
+            foreach ($framework in @($project.frameworks)) {
+              if ($null -eq $framework) { continue }
+              foreach ($package in @($framework.topLevelPackages) + @($framework.transitivePackages)) {
+                if ($null -ne $package -and @($package.vulnerabilities).Count -gt 0) {
+                  $findings += "$($project.path): $($package.id) $($package.resolvedVersion)"
+                }
+              }
+            }
+          }
+          if ($findings.Count -gt 0) { throw "Vulnerable NuGet dependencies found:`n$($findings -join "`n")" }
+      - name: Format
+        run: dotnet format "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" --no-restore --verify-no-changes
       - name: Build
-        run: dotnet build "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" --configuration ${{ env.CONFIGURATION }} --no-restore
+        run: dotnet build "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" --configuration ${{ env.CONFIGURATION }} --no-restore -warnaserror
       - name: Test all target frameworks
         shell: pwsh
         run: |
           foreach ($framework in 'net8.0','net10.0','net11.0') {
-            dotnet run --project "${{ env.SRC_PATH }}/${{ env.TEST_PROJECT }}" --framework $framework --configuration ${{ env.CONFIGURATION }} --no-build
+            $results = "artifacts/test-results/$framework"
+            New-Item $results -ItemType Directory -Force | Out-Null
+            dotnet run --project "${{ env.SRC_PATH }}/${{ env.TEST_PROJECT }}" --framework $framework --configuration ${{ env.CONFIGURATION }} --no-build -- `
+              --report-trx `
+              --report-trx-filename "test-results.trx" `
+              --results-directory $results
             if ($LASTEXITCODE -ne 0) { throw "Tests failed for $framework." }
           }
       - name: Enforce coverage
@@ -85,24 +123,32 @@ jobs:
         run: |
           & "${{ env.SCRIPTS_PATH }}/ci/Get-CodeCoverage.ps1" -TestProject "${{ env.SRC_PATH }}/${{ env.TEST_PROJECT }}" -Configuration "${{ env.CONFIGURATION }}" -Framework net11.0 -MinimumLineCoverage 60
       - name: Pack package and symbols
-        run: dotnet pack "${{ env.SRC_PATH }}/${{ env.PROJECT_PATH }}/${{ env.PROJECT_FILE }}" --configuration ${{ env.CONFIGURATION }} --no-build --output nupkg_output --version ${{ steps.get_version.outputs.SEMANTIC_VERSION }}
+        run: dotnet pack "${{ env.SRC_PATH }}/${{ env.PROJECT_PATH }}/${{ env.PROJECT_FILE }}" --configuration ${{ env.CONFIGURATION }} --no-build --no-restore --output nupkg_output --version ${{ steps.get_version.outputs.SEMANTIC_VERSION }} -warnaserror -p:EnablePackageValidation=true
       - name: Validate package and consumers
         shell: pwsh
         run: |
           & "${{ env.SCRIPTS_PATH }}/ci/Test-NuGetPackage.ps1" -PackagePath nupkg_output -PackageVersion "${{ steps.get_version.outputs.SEMANTIC_VERSION }}" -PackageId "${{ env.PROJECT_PATH }}"
       - name: Upload package artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nuget-package
           path: |
             nupkg_output/*.nupkg
             nupkg_output/*.snupkg
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: artifacts/test-results
+          if-no-files-found: warn
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: artifacts/coverage/*.cobertura.xml
+          if-no-files-found: warn
       - name: Perform CodeQL analysis
         if: "!github.event.repository.private"
         uses: github/codeql-action/analyze@v4
@@ -114,9 +160,14 @@ jobs:
     environment: production
     steps:
       - name: Download package artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: nuget-package
           path: nupkg_output
+      - name: NuGet Login (OIDC trusted publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
       - name: Publish to NuGet.org
-        run: dotnet nuget push nupkg_output/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push nupkg_output/*.nupkg --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
