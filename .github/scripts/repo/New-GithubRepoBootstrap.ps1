@@ -17,7 +17,9 @@ param(
   [Parameter(Mandatory = $true)][string]$Owner,
   [Parameter(Mandatory = $true)][string]$Repo,
   [ValidateSet('public', 'private')][string]$Visibility = 'private',
-  [switch]$Oss # if set, will use MIT license and public visibility
+  [switch]$Oss, # if set, will use MIT license and public visibility
+  [string[]]$ProductionReviewers = @('goodtocode'),
+  [bool]$PreventProductionSelfReview = $false
 )
 
 # ---- 0) Create repository with README, .gitignore, license (if OSS)
@@ -214,41 +216,75 @@ if ($repoExists) {
 # Ref: https://docs.github.com/en/rest/branches/rulesets?apiVersion=2022-11-28
 
 # ---- 6) Create Environments: development & production
-# (You can set branch policy + required reviewers)
-# Create/Update Environment (PUT) + optional deployment branch policy & protection rules
-# Note: required_reviewers require usernames or team slugs (max 6). [7](https://docs.github.com/en/rest/deployments/environments)[12](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
-
-# development
+# The production approval gate is external environment configuration and is reconciled on every run.
+# development has no required reviewers; production requires the configured reviewer users.
 if ($repoExists) {
-  Write-Host "Checking if development environment exists..."
-  $devEnvResponse = gh api "repos/$Owner/$Repo/environments/development" 2>&1
-  if ($devEnvResponse -match '"Not Found"' -or $devEnvResponse -match '404') {
-    Write-Host "Development environment does not exist. Creating..."
-    gh api -X PUT "repos/$Owner/$Repo/environments/development" `
-      -H "Accept: application/vnd.github+json" | Out-Null
-    Write-Host "Development environment created."
-  }
-  else {
-    Write-Host "Development environment already exists. Skipping."
-  }
-}
-# Optionally add a custom branch policy pattern for dev (requires extra POST endpoint under env policies).
-# See community examples for adding custom branch policies after creation. [13](https://stackoverflow.com/questions/70943164/create-environment-for-repository-using-gh)
+  $developmentBody = @{
+    wait_timer = 0
+    prevent_self_review = $false
+    reviewers = @()
+    deployment_branch_policy = @{
+      protected_branches = $false
+      custom_branch_policies = $false
+    }
+  } | ConvertTo-Json -Compress -Depth 5
 
-# NOTE: Replace reviewers with concrete users/teams via separate calls if needed.
-if ($repoExists) {
-  Write-Host "Checking if production environment exists..."
-  $prodEnvResponse = gh api "repos/$Owner/$Repo/environments/production" 2>&1
-  if ($prodEnvResponse -match '"Not Found"' -or $prodEnvResponse -match '404') {
-    Write-Host "Production environment does not exist. Creating..."
-    gh api -X PUT "repos/$Owner/$Repo/environments/production" `
-      -H "Accept: application/vnd.github+json" | Out-Null
-    Write-Host "Production environment created."
-  }
-  else {
-    Write-Host "Production environment already exists. Skipping."
-  }
-}
-# Ref: Environments API supports branch policy and protection rules. [7](https://docs.github.com/en/rest/deployments/environments)
+  Write-Host "Reconciling development environment without reviewers..."
+  $developmentBody | gh api -X PUT "repos/$Owner/$Repo/environments/development" --input - -H "Accept: application/vnd.github+json" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Failed to reconcile the development environment." }
+  Write-Host "Development environment reconciled."
 
+  $normalizedReviewers = @($ProductionReviewers | ForEach-Object { $_.Trim().TrimStart('@') } | Where-Object { $_ } | Select-Object -Unique)
+  if ($normalizedReviewers.Count -eq 0) { throw "At least one production reviewer username is required." }
+  if ($normalizedReviewers.Count -gt 6) { throw "GitHub environments support at most six production reviewers." }
+
+  $productionReviewerRules = @()
+  foreach ($reviewerName in $normalizedReviewers) {
+    $reviewerJson = gh api "users/$reviewerName" -H "Accept: application/vnd.github+json"
+    if ($LASTEXITCODE -ne 0) { throw "Unable to resolve production reviewer '$reviewerName'." }
+    $reviewer = $reviewerJson | ConvertFrom-Json
+    if ($null -eq $reviewer.id) { throw "Production reviewer '$reviewerName' did not return a GitHub user ID." }
+    $productionReviewerRules += @{
+      type = 'User'
+      id = [int64]$reviewer.id
+    }
+  }
+
+  $productionBody = @{
+    wait_timer = 0
+    prevent_self_review = $PreventProductionSelfReview
+    reviewers = $productionReviewerRules
+    deployment_branch_policy = @{
+      protected_branches = $false
+      custom_branch_policies = $true
+    }
+  } | ConvertTo-Json -Compress -Depth 5
+
+  Write-Host "Reconciling protected production environment and required reviewers..."
+  $productionBody | gh api -X PUT "repos/$Owner/$Repo/environments/production" --input - -H "Accept: application/vnd.github+json" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Failed to reconcile the production environment." }
+
+  $policiesEndpoint = "repos/$Owner/$Repo/environments/production/deployment-branch-policies"
+  $policiesJson = gh api $policiesEndpoint -H "Accept: application/vnd.github+json"
+  if ($LASTEXITCODE -ne 0) { throw "Unable to read production deployment branch policies." }
+  $policies = @((($policiesJson | ConvertFrom-Json).branch_policies))
+  $allBranchesPolicies = @($policies | Where-Object { $_.name -eq '*' })
+
+  foreach ($policy in @($policies | Where-Object { $_.name -ne '*' })) {
+    gh api -X DELETE "$policiesEndpoint/$($policy.id)" -H "Accept: application/vnd.github+json" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to remove obsolete production branch policy '$($policy.name)'." }
+  }
+  if ($allBranchesPolicies.Count -gt 1) {
+    foreach ($duplicatePolicy in @($allBranchesPolicies | Select-Object -Skip 1)) {
+      gh api -X DELETE "$policiesEndpoint/$($duplicatePolicy.id)" -H "Accept: application/vnd.github+json" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Failed to remove duplicate production all-branches policy." }
+    }
+  }
+  if ($allBranchesPolicies.Count -eq 0) {
+    @{ name = '*' } | ConvertTo-Json -Compress | gh api -X POST $policiesEndpoint --input - -H "Accept: application/vnd.github+json" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to allow all branches through the production custom branch policy." }
+  }
+
+  Write-Host "Production environment reconciled with required reviewers and an all-branches policy."
+}
 Write-Host "✅ Bootstrap completed for $Owner/$Repo"

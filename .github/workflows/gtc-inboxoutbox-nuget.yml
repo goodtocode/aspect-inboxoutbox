@@ -21,10 +21,19 @@ on:
       - 'global.json'
   workflow_dispatch:
     inputs:
+      environment:
+        description: Environment to run
+        type: choice
+        options:
+          - production
+          - all
+        required: true
+        default: production
       runcd:
         description: Run CD pipeline
+        type: boolean
         required: true
-        default: 'false'
+        default: false
 
 permissions:
   contents: read
@@ -71,13 +80,15 @@ jobs:
         id: get_version
         shell: pwsh
         run: |
-          $json = & "${{ env.SCRIPTS_PATH }}/ci/Get-Version.ps1" -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER
+          $preRelease = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') { "-preview.$env:GITHUB_RUN_ATTEMPT" } else { '' }
+          $json = & "${{ env.SCRIPTS_PATH }}/ci/Get-Version.ps1" -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER -PreRelease $preRelease
           $version = $json | ConvertFrom-Json
+          "PRERELEASE=$preRelease" >> $env:GITHUB_OUTPUT
           "SEMANTIC_VERSION=$($version.SemanticVersion)" >> $env:GITHUB_OUTPUT
       - name: Set release version
         shell: pwsh
         run: |
-          & "${{ env.SCRIPTS_PATH }}/ci/Set-Version.ps1" -Path ${{ env.SRC_PATH }} -VersionToReplace 1.0.0 -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER
+          & "${{ env.SCRIPTS_PATH }}/ci/Set-Version.ps1" -Path ${{ env.SRC_PATH }} -VersionToReplace 1.0.0 -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER -PreRelease "${{ steps.get_version.outputs.PRERELEASE }}"
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
@@ -156,7 +167,8 @@ jobs:
     name: NuGet CD
     runs-on: ubuntu-latest
     needs: ci
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.event.inputs.runcd == 'true')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.runcd && (inputs.environment == 'production' || inputs.environment == 'all'))
+    # Approval is enforced by the GitHub production environment required reviewers, never by YAML alone.
     environment: production
     steps:
       - name: Download package artifacts
@@ -164,6 +176,12 @@ jobs:
         with:
           name: nuget-package
           path: nupkg_output
+      - name: Log pre-publish package and context
+        shell: pwsh
+        run: |
+          Get-ChildItem nupkg_output/*.nupkg | ForEach-Object {
+            Write-Host "Pre-publish package=$($_.BaseName) ref=$env:GITHUB_REF event=$env:GITHUB_EVENT_NAME"
+          }
       - name: NuGet Login (OIDC trusted publishing)
         id: login
         uses: NuGet/login@v1
