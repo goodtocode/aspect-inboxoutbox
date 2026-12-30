@@ -7,8 +7,9 @@
 		<FileVersion>1.0.0</FileVersion>
 		<AssemblyVersion>1.0.0</AssemblyVersion>
 		<InformationalVersion>1.0.0</InformationalVersion>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFrameworks>net11.0;net10.0;net8.0</TargetFrameworks>
 		<IsPackable>true</IsPackable>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 
@@ -31,10 +32,20 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.3" />
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.3" />
-		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.3" />
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.3" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.34" Condition="'$(TargetFramework)' == 'net8.0'" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="8.0.34" Condition="'$(TargetFramework)' == 'net8.0'" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" Condition="'$(TargetFramework)' == 'net8.0'" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" Condition="'$(TargetFramework)' == 'net8.0'" />
+
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+		<PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
 	</ItemGroup>
 
 </Project>
