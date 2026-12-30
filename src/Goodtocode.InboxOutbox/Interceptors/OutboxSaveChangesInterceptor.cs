@@ -23,7 +23,7 @@ public sealed class OutboxSaveChangesInterceptor : SaveChangesInterceptor
         var context = eventData.Context;
         var domainEntities = context.ChangeTracker
             .Entries<IDomainEntity>()
-            .Where(e => e.Entity.DomainEvents.Any())
+            .Where(e => e.Entity.DomainEvents.Count > 0)
             .ToList();
 
         foreach (var entry in domainEntities)

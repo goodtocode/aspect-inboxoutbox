@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: "nuget"
+    directory: "/src"
+    schedule:
+      interval: "weekly"
+    groups:
+      microsoft-system-same-major:
+        patterns:
+          - "Microsoft.*"
+          - "System.*"
+        update-types:
+          - "patch"
+          - "minor"
+    ignore:
+      - dependency-name: "Microsoft.*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "System.*"
+        update-types:
+          - "version-update:semver-major"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

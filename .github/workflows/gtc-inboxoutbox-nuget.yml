@@ -2,171 +2,121 @@ name: NuGet CI/CD
 
 on:
   pull_request:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - .github/workflows/gtc-inboxoutbox-nuget.yml
-      - src/**
+      - '.github/**'
+      - 'src/**'
+      - 'global.json'
+      - '*.md'
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - .github/workflows/gtc-inboxoutbox-nuget.yml
-      - src/**
+      - '.github/**'
+      - 'src/**'
+      - 'global.json'
+      - '*.md'
   workflow_dispatch:
     inputs:
-      environment:
-        description: "Environment to run"
-        required: true
-        default: "development"
       runcd:
-        description: "Run CD pipeline"
+        description: Run CD pipeline
         required: true
-        default: "false"
+        default: 'false'
 
 permissions:
-  id-token: write
   contents: read
+  id-token: write
   security-events: write
 
 env:
-  CONFIGURATION: "Release"
-  SCRIPTS_PATH: "./.github/scripts"
-  SRC_PATH: "./src"
-  PROJECT_PATH: "Goodtocode.InboxOutbox"
-  PROJECT_FILE: "Goodtocode.InboxOutbox.csproj"
-  SRC_SLN: "Goodtocode.InboxOutbox.sln"
-  TEST_PATH: "Goodtocode.InboxOutbox.Tests"
-  TEST_PROJECT: "Goodtocode.InboxOutbox.Tests.csproj"
+  CI: 'true'
+  CONFIGURATION: Release
+  SRC_PATH: ./src
+  PROJECT_PATH: Goodtocode.InboxOutbox
+  PROJECT_FILE: Goodtocode.InboxOutbox.csproj
+  SRC_SLN: Goodtocode.InboxOutbox.sln
+  TEST_PROJECT: Goodtocode.InboxOutbox.Tests/Goodtocode.InboxOutbox.Tests.csproj
+  SCRIPTS_PATH: ./.github/scripts
+  VERSION_MAJOR: '1'
+  VERSION_MINOR: '1'
+
 jobs:
   ci:
-    name: "NuGet CI"
+    name: NuGet CI
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     environment: development
-    strategy:
-      matrix:
-        DOTNET_VERSION: ["10.x"]
-    env:
-      RUNTIME_ENV: "Development"
-      CONFIGURATION: "Release"
-      VERSION_MAJOR: '1'
-      VERSION_MINOR: '1'
-
     steps:
-      - name: checkout
-        uses: actions/checkout@v3
-
-      - name: dotnet version ${{ matrix.DOTNET_VERSION }}
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install .NET SDKs
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: ${{ matrix.DOTNET_VERSION }}
-
-      - name: Get Semantic Version
+          dotnet-version: |
+            8.x
+            10.x
+            11.x
+      - name: Get semantic version
         id: get_version
+        shell: pwsh
         run: |
           $json = & "${{ env.SCRIPTS_PATH }}/ci/Get-Version.ps1" -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER
-          $versionObj = ($json | ConvertFrom-Json)
-          echo "SEMANTIC_VERSION=$($versionObj.SemanticVersion)" >> $env:GITHUB_OUTPUT
-          echo "FILE_VERSION=$($versionObj.FileVersion)" >> $env:GITHUB_OUTPUT
-          echo "ASSEMBLY_VERSION=$($versionObj.AssemblyVersion)" >> $env:GITHUB_OUTPUT
-          echo "INFORMATIONAL_VERSION=$($versionObj.InformationalVersion)" >> $env:GITHUB_OUTPUT
+          $version = $json | ConvertFrom-Json
+          "SEMANTIC_VERSION=$($version.SemanticVersion)" >> $env:GITHUB_OUTPUT
+      - name: Set release version
         shell: pwsh
-
-      - name: Set-Version.ps1
         run: |
-          $version = ${{ env.SCRIPTS_PATH }}/ci/Set-Version.ps1 -Path ${{ env.SRC_PATH }} -VersionToReplace 1.0.0 -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER
-          echo $version
-          echo "VERSION=$version" >> $GITHUB_ENV
-        shell: pwsh
-
-      - name: pipeline environment configuration
-        run: |
-          echo "ASPNETCORE_ENVIRONMENT=${{ env.RUNTIME_ENV }}" >> $GITHUB_ENV
-        shell: pwsh
-
+          & "${{ env.SCRIPTS_PATH }}/ci/Set-Version.ps1" -Path ${{ env.SRC_PATH }} -VersionToReplace 1.0.0 -Major ${{ env.VERSION_MAJOR }} -Minor ${{ env.VERSION_MINOR }} -Patch $env:GITHUB_RUN_NUMBER
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
           languages: csharp
-
+      - name: Restore
+        run: dotnet restore "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" --locked-mode
       - name: Build
-        run: |
-          dotnet build ${{ env.SRC_PATH }}/${{ env.SRC_SLN }} --configuration ${{ env.CONFIGURATION }}
+        run: dotnet build "${{ env.SRC_PATH }}/${{ env.SRC_SLN }}" --configuration ${{ env.CONFIGURATION }} --no-restore
+      - name: Test all target frameworks
         shell: pwsh
-
-      - name: Test
         run: |
-          cd ${{ env.SRC_PATH }}/${{ env.TEST_PATH }}
-          dotnet run --configuration ${{ env.CONFIGURATION }} --no-build
-        shell: pwsh
-
-      - name: Copy test results
-        if: ${{ always() }}
-        run: |
-          mkdir -p TestResults-${{ matrix.DOTNET_VERSION }}
-          if (Test-Path "${{ env.SRC_PATH }}/${{ env.TEST_PATH }}/bin/Release/net10.0/TestResults") {
-            Copy-Item -Path "${{ env.SRC_PATH }}/${{ env.TEST_PATH }}/bin/Release/net10.0/TestResults/*" -Destination "TestResults-${{ matrix.DOTNET_VERSION }}" -Recurse -Force
+          foreach ($framework in 'net8.0','net10.0','net11.0') {
+            dotnet run --project "${{ env.SRC_PATH }}/${{ env.TEST_PROJECT }}" --framework $framework --configuration ${{ env.CONFIGURATION }} --no-build
+            if ($LASTEXITCODE -ne 0) { throw "Tests failed for $framework." }
           }
+      - name: Enforce coverage
         shell: pwsh
-
-      - name: Upload test results
-        uses: actions/upload-artifact@v4
-        with:
-          name: dotnet-results-${{ matrix.DOTNET_VERSION }}
-          path: TestResults-${{ matrix.DOTNET_VERSION }}
-        if: ${{ always() }}
-
-      - name: Pack NuGet package
         run: |
-          dotnet pack ${{ env.SRC_PATH }}/${{ env.PROJECT_PATH }}/${{ env.PROJECT_FILE }} --configuration ${{ env.CONFIGURATION }} --no-build --output nupkg_output --version ${{ steps.get_version.outputs.SEMANTIC_VERSION }}
+          & "${{ env.SCRIPTS_PATH }}/ci/Get-CodeCoverage.ps1" -TestProject "${{ env.SRC_PATH }}/${{ env.TEST_PROJECT }}" -Configuration "${{ env.CONFIGURATION }}" -Framework net11.0 -MinimumLineCoverage 60
+      - name: Pack package and symbols
+        run: dotnet pack "${{ env.SRC_PATH }}/${{ env.PROJECT_PATH }}/${{ env.PROJECT_FILE }}" --configuration ${{ env.CONFIGURATION }} --no-build --output nupkg_output --version ${{ steps.get_version.outputs.SEMANTIC_VERSION }}
+      - name: Validate package and consumers
         shell: pwsh
-
-      - name: Upload NuGet package artifact
+        run: |
+          & "${{ env.SCRIPTS_PATH }}/ci/Test-NuGetPackage.ps1" -PackagePath nupkg_output -PackageVersion "${{ steps.get_version.outputs.SEMANTIC_VERSION }}" -PackageId "${{ env.PROJECT_PATH }}"
+      - name: Upload package artifacts
         uses: actions/upload-artifact@v4
         with:
           name: nuget-package
-          path: nupkg_output/*.nupkg
-
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
-        if: ${{ !github.event.repository.private }}
-
-      - name: Run Coverage Script
-        run: |
-          pwsh ${{ env.SCRIPTS_PATH }}/ci/Get-CodeCoverage.ps1 `
-            -TestProjectFilter '${{ env.TEST_PROJECT }}' `
-            -Configuration '${{ env.CONFIGURATION }}' `
-            -TestRootPath '${{ env.SRC_PATH }}'
-        shell: pwsh
-
-      - name: Upload Coverage Report
+          path: |
+            nupkg_output/*.nupkg
+            nupkg_output/*.snupkg
+      - name: Upload coverage report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report-${{ matrix.DOTNET_VERSION }}
-          path: ${{ env.SRC_PATH }}/TestResults/Reports/**/index.html
-        if: ${{ always() }}
-
+          name: coverage-report
+          path: artifacts/coverage/*.cobertura.xml
+      - name: Perform CodeQL analysis
+        if: "!github.event.repository.private"
+        uses: github/codeql-action/analyze@v4
   cd:
-    name: "NuGet CD"
+    name: NuGet CD
     runs-on: ubuntu-latest
     needs: ci
-    if: |
-        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        (github.event_name == 'workflow_dispatch' && (github.event.inputs.runcd == 'true' || github.event.inputs.runcd == true))
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.event.inputs.runcd == 'true')
     environment: production
-    strategy:
-      matrix:
-        DOTNET_VERSION: ["10.x"]
-    env:
-      NUGET_OUTPUT: "nupkg_output"
     steps:
-      - name: Download NuGet package artifact
+      - name: Download package artifacts
         uses: actions/download-artifact@v4
         with:
           name: nuget-package
           path: nupkg_output
-
       - name: Publish to NuGet.org
-        run: |
-          dotnet nuget push nupkg_output/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push nupkg_output/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate

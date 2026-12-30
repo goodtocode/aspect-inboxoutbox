@@ -34,7 +34,14 @@ public sealed class InboxProcessorHostedService(
                 _logger.LogErrorProcessingInboxMessages(ex);
             }
 
-            await Task.Delay(_interval, stoppingToken);
+            try
+            {
+                await Task.Delay(_interval, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
 
         _logger.LogInboxProcessorStopped();

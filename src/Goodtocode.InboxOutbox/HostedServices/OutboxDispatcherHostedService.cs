@@ -35,7 +35,14 @@ public sealed class OutboxDispatcherHostedService(
                 _logger.LogErrorProcessingOutboxMessages(ex);
             }
 
-            await Task.Delay(_interval, stoppingToken);
+            try
+            {
+                await Task.Delay(_interval, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
 
         _logger.LogOutboxDispatcherStopped();
